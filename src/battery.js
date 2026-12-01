@@ -1,6 +1,6 @@
 import Gio from 'gi://Gio';
 
-import {t} from '../i18n.js';
+import {t} from './i18n.js';
 
 const GREEN = '#30d158';
 // UPower device states that mean "on AC power": charging, fully charged, pending charge

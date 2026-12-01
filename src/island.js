@@ -15,6 +15,8 @@ import { ToastIndicators } from './ui/toastIndicators.js';
 import { Visualizer } from './ui/visualizer.js';
 import { VolumeControl } from './ui/volumeControl.js';
 
+const EQ_MAX_HEIGHT = 18;
+
 export const Island = GObject.registerClass(
     class Island extends St.BoxLayout {
         _init(settings) {
@@ -36,6 +38,13 @@ export const Island = GObject.registerClass(
             this._layout = this._layouts.compact;
             this._geometry = this._layout;
             this._restWidth = 0;
+            // Offset between the pill's centre and the notch gap (see _stateShift), carried through morphs
+            this._anchorShift = 0;
+            this._inMorph = false;
+            this._hideProto = null;
+            this._hideHookPending = false;
+            this._holder = null;
+            this._panelHeight = Main.panel.height;
 
             this._grabActor = new Clutter.Actor({ width: 0, height: 0, reactive: true });
             Main.uiGroup.add_child(this._grabActor);
@@ -44,7 +53,8 @@ export const Island = GObject.registerClass(
             this.add_child(this._topRow);
 
             this._positioner = new Positioner(this, this._topRow, settings, {
-                isMorphing: () => !!this._timeline,
+                isMorphing: () => !!this._timeline || this._inMorph,
+                getAnchorShift: () => this._anchorShift,
                 isExpandedLayout: () => !!this._layout.expanded,
                 isShown: () => this._shown,
                 getRestWidth: () => this._restWidth,
@@ -138,6 +148,13 @@ export const Island = GObject.registerClass(
             this.connect('notify::height', () => this._positioner.scheduleReposition());
             this.connect('destroy', () => this._onDestroy());
             global.display.connectObject('in-fullscreen-changed', () => this._refresh(), this);
+            // Only matters when REST_HEIGHT is 0 (follow the panel): rebuild layouts when its height changes
+            Main.panel.connectObject('notify::height', () => {
+                if (Main.panel.height === this._panelHeight)
+                    return;
+                this._panelHeight = Main.panel.height;
+                this._updateLayouts();
+            }, this);
             settings.connectObject(
                 'changed::always-visible', () => this._refresh(),
                 'changed::idle-content', () => this._refresh(),
@@ -171,10 +188,13 @@ export const Island = GObject.registerClass(
                 'changed', () => this._positioner.scheduleReposition(),
                 this
             );
+            this._holdPanel();
         }
 
         _onDestroy() {
             this._destroyed = true;
+            this._unpatchHideTopBar();
+            Main.panel.disconnectObject(this);
             this._settings.disconnectObject(this);
             if (this._settings?.get_boolean('positioning-active'))
                 this._settings.set_boolean('positioning-active', false);
@@ -262,6 +282,60 @@ export const Island = GObject.registerClass(
             return Clutter.EVENT_STOP;
         }
 
+        // Hide Top Bar keeps its manager in a module-level variable we can't reach, so we wrap the class's
+        // _isHovering (its "pointer is on the panel" test) instead: the island then counts as part of the panel.
+        _holdPanel() {
+            if (!this._hideProto && !this._hideHookPending && !this._destroyed)
+                this._hookHideTopBar();
+        }
+
+        async _hookHideTopBar() {
+            const manager = Main.extensionManager;
+            const uuid = manager.getUuids().find(u => u.includes('hidetopbar'));
+            const dir = uuid ? manager.lookup(uuid)?.dir : null;
+            if (!dir)
+                return;
+            this._hideHookPending = true;
+            try {
+                // Same URL the shell used, so this is the module instance the running extension uses
+                const mod = await import(`${dir.get_uri()}/panelVisibilityManager.js`);
+                const proto = mod.PanelVisibilityManager?.prototype;
+                if (this._destroyed || !proto?._isHovering)
+                    return;
+                if (!proto._diHolders) {
+                    const original = proto._isHovering;
+                    const holders = new Set();
+                    proto._diOriginal = original;
+                    proto._diHolders = holders;
+                    proto._isHovering = function (x, y) {
+                        return original.call(this, x, y) || [...holders].some(h => h(x, y));
+                    };
+                }
+                this._holder = (x, y) => !this._destroyed && this._hover.isPointInside(x, y);
+                proto._diHolders.add(this._holder);
+                this._hideProto = proto;
+                console.log('dynamic-island: hooked Hide Top Bar');
+            } catch (e) {
+                console.warn(`dynamic-island: could not hook Hide Top Bar: ${e.message}`);
+            } finally {
+                this._hideHookPending = false;
+            }
+        }
+
+        _unpatchHideTopBar() {
+            const proto = this._hideProto;
+            if (!proto)
+                return;
+            proto._diHolders?.delete(this._holder);
+            if (proto._diHolders && proto._diHolders.size === 0) {
+                proto._isHovering = proto._diOriginal;
+                delete proto._diOriginal;
+                delete proto._diHolders;
+            }
+            this._hideProto = null;
+            this._holder = null;
+        }
+
         _updateControlLabels() {
             this._media.updateLabels();
             this._volume.updateLabels();
@@ -281,6 +355,19 @@ export const Island = GObject.registerClass(
                 return { ...base, padding: [pad[0], side, pad[2], side] };
             }
             return base;
+        }
+
+        // Notch mode with music: how far the notch gap sits from the pill's centre. At rest the pill is
+        // placed by its gap, while morphing by its centre; carrying this offset through the morph avoids a jump.
+        _stateShift(layout) {
+            if (layout.expanded || !this._positioner.isNotch || !this._media.hasMusic ||
+                this._toast.toastActive || this._toast.hasIndicators)
+                return 0;
+            const art = this._settings.get_boolean('art-compact');
+            const [, eqW] = this._visualizer.actor.get_preferred_width(-1);
+            const left = layout.padding[3] + (art ? layout.artSize + layout.spacing : 0);
+            const right = layout.spacing + eqW + layout.padding[1];
+            return (left - right) / 2;
         }
 
         _expandedGeometry() {
@@ -416,6 +503,7 @@ export const Island = GObject.registerClass(
                 return;
             this._expanded = expanded;
             if (expanded) {
+                this._holdPanel();
                 this._hover.startOutsideWatch();
             } else {
                 this._hover.cancelHoverTimer();
@@ -436,8 +524,19 @@ export const Island = GObject.registerClass(
                 actor.remove_all_transitions();
                 actor.opacity = 255;
             }
+            // Cover (when hidden at rest) and title (when it sat behind the notch) appear from nothing: fade
+            // only their opacity, never remove_all_transitions() on the cover (that would kill the vinyl spin)
+            const appearing = [];
+            if (expanded && this._media.hasMusic) {
+                if (!this._settings.get_boolean('art-compact'))
+                    appearing.push(this._media.artActor);
+                if (this._positioner.isNotch)
+                    appearing.push(this._media.textActor);
+            }
             const fadeTargets = this._media.hasMusic
-                ? (expanded ? [this._media.sourceActor, this._media.artistActor, this._media.controlsActor, this._volume.actor] : [this._visualizer.actor])
+                ? (expanded
+                    ? [this._media.sourceActor, this._media.artistActor, this._media.controlsActor, this._volume.actor, ...appearing]
+                    : [this._visualizer.actor])
                 : (this._isIdle() ? (expanded ? [this._idle.expandedActor, this._volume.actor] : [this._idle.compactActor]) : []);
             for (const actor of fadeTargets) {
                 if (actor.visible) {
@@ -447,12 +546,23 @@ export const Island = GObject.registerClass(
             }
         }
 
+        // While true, the positioner aligns by the pill's centre plus the carried offset instead of by the gap
+        _morph(change) {
+            this._inMorph = true;
+            try {
+                this._morphInner(change);
+            } finally {
+                this._inMorph = false;
+            }
+        }
+
         // Applies a layout change, then smoothly animates size, corners, padding and cover to the new state.
         // Animated per frame and rounded to whole pixels so text and icons stay sharp while moving.
-        _morph(change) {
+        _morphInner(change) {
             const [fromWidth, fromHeight] = this.get_size();
             const from = this._geometry;
             const fromLayout = this._layout;
+            const shiftFrom = this._anchorShift;
             this._timeline?.stop();
             this._timeline = null;
 
@@ -461,6 +571,8 @@ export const Island = GObject.registerClass(
             const canExpand = (this._media.hasMusic || this._isIdle()) && !this._toast.toastActive && !this._drag.isPositioning;
             this._layout = this._expanded && canExpand ? this._expandedGeometry() : this._compact();
             const to = this._layout;
+            const shiftTo = this._stateShift(to);
+            this._anchorShift = shiftTo;
             this._applyGeometry(to);
             if (!this.get_stage())
                 return;
@@ -473,12 +585,14 @@ export const Island = GObject.registerClass(
             const [, toHeight] = this.get_preferred_height(toWidth);
             if (toWidth === fromWidth && toHeight === fromHeight && to === fromLayout)
                 return;
+            this._anchorShift = shiftFrom;
             this._applyGeometry(from, fromWidth, fromHeight);
 
             const duration = 340;
             const timeline = new Clutter.Timeline({ actor: this, duration });
             timeline.connect('new-frame', () => {
                 const p = easeOutExpo(timeline.get_elapsed_time() / duration);
+                this._anchorShift = lerp(shiftFrom, shiftTo, p);
                 this._applyGeometry({
                     radius: lerp(from.radius, to.radius, p),
                     topRadius: lerp(from.topRadius ?? from.radius, to.topRadius ?? to.radius, p),
@@ -491,6 +605,7 @@ export const Island = GObject.registerClass(
             timeline.connect('stopped', (_t, finished) => {
                 if (!finished || this._destroyed)
                     return;
+                this._anchorShift = shiftTo;
                 this._applyGeometry(to);
                 this.set_size(-1, -1);
                 this._timeline = null;
@@ -513,6 +628,8 @@ export const Island = GObject.registerClass(
             this.style = `border-radius: ${top} ${top} ${bottom} ${bottom}; padding: ${geometry.padding.map(px).join(' ')};` +
                 ` spacing: ${this._volume.actor.visible ? '10px' : '0px'};` + (minWidth > 0 ? ` min-width: ${minWidth}px;` : '');
             this._media.applyGeometry(geometry);
+            // The visualizer can't be taller than the cover, otherwise it would force the pill taller
+            this._visualizer.actor.height = Math.max(6, Math.min(EQ_MAX_HEIGHT, Math.round(geometry.artSize)));
             const artSize = Math.round(geometry.artSize);
             this._positioner.notchActor.height = artSize;
             const idleWidth = Math.max(this._positioner.slot ? 84 : 112, this._settings.get_int('width'));

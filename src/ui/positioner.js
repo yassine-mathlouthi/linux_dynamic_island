@@ -134,9 +134,10 @@ export class Positioner {
             const clock = Main.panel.statusArea.dateMenu.container;
             if (this.notchActor.width !== clock.width)
                 this.notchActor.width = clock.width;
-            const anchor = this.notchActor.visible && this._island.visible && !this._callbacks.isMorphing()
+            const gapAligned = this.notchActor.visible && this._island.visible && !this._callbacks.isMorphing();
+            const anchor = gapAligned
                 ? this._topRow.x + this.notchActor.x + this.notchActor.width / 2
-                : w / 2;
+                : w / 2 + this._callbacks.getAnchorShift();
             this._setPosition(Math.round(clock.x + clock.width / 2 - this._slot.x - anchor),
                 Math.max(0, Math.round((Main.panel.height - h) / 2)));
             return;

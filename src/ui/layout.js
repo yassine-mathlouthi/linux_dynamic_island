@@ -1,5 +1,7 @@
 import Gio from 'gi://Gio';
 
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
 import { t } from '../i18n.js';
 
 export const BAR_W = 170;
@@ -12,6 +14,11 @@ export const ART_RADIUS = {
     square: () => 0,
 };
 
+// Resting height of the island in the top bar, in px. 0 = follow the panel's height.
+export const REST_HEIGHT = 24;
+// Minimum gap between the cover and the pill's edge (above, below and left)
+const MIN_INSET = 2;
+
 // Resting and expanded layouts from the settings. padding is [top, right, bottom, left].
 // A negative width tightens the resting island (less padding and spacing), handy around the clock.
 export function buildLayouts(settings) {
@@ -20,7 +27,6 @@ export function buildLayouts(settings) {
     const radius = (size, auto) => (ART_RADIUS[shape] ?? auto)(size);
     const small = settings.get_int('art-size');
     const big = settings.get_int('art-size-expanded');
-    const panelPad = Math.max(0, 3 - (small - 26) / 2);
     const compact = {
         radius: small / 2 + 5,
         padding: [5, Math.max(0, 14 - tighten), 5, 5],
@@ -28,10 +34,24 @@ export function buildLayouts(settings) {
         artSize: small,
         artRadius: radius(small, ART_RADIUS.circle),
     };
+
+    // Resting island in the top bar: same gap above, below and left of the cover, pill radius = height / 2,
+    // so for a round cover the two curves are concentric. The cover is REST_HEIGHT minus the two gaps;
+    // an art-size smaller than that leaves a bigger gap.
+    const restH = Math.round(REST_HEIGHT > 0 ? REST_HEIGHT : (Main.panel?.height || 32));
+    const inset = Math.max(MIN_INSET, Math.floor((restH - small) / 2));
+    const panelArt = restH - 2 * inset;
+    const panelCompact = {
+        radius: restH / 2,
+        padding: [inset, Math.max(0, 12 - tighten), inset, inset],
+        spacing: compact.spacing,
+        artSize: panelArt,
+        artRadius: radius(panelArt, ART_RADIUS.circle),
+    };
+
     return {
         compact,
-        // Slimmer resting island so it fits inside the top bar, a bigger cover eats into the padding first
-        panelCompact: { ...compact, padding: [panelPad, Math.max(0, 12 - tighten), panelPad, 3] },
+        panelCompact,
         expanded: { radius: 28, padding: [12, 16, 12, 14], spacing: SPACING, artSize: big, artRadius: radius(big, ART_RADIUS.rounded), expanded: true },
         idleExpanded: { radius: 26, padding: [14, 22, 14, 22], spacing: SPACING, artSize: small, artRadius: radius(small, ART_RADIUS.circle), expanded: true },
     };

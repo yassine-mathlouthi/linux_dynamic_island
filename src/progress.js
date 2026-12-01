@@ -1,7 +1,7 @@
 import Gio from 'gi://Gio';
 import Shell from 'gi://Shell';
 
-import {t, onLanguageChanged} from '../i18n.js';
+import {t, onLanguageChanged} from './i18n.js';
 
 // App URIs come from any client on the bus
 const MAX_ENTRIES = 16;

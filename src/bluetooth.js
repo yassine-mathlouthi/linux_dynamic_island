@@ -1,7 +1,7 @@
 import Gio from 'gi://Gio';
 import GnomeBluetooth from 'gi://GnomeBluetooth';
 
-import {t} from '../i18n.js';
+import {t} from './i18n.js';
 
 const BLUE = '#0a84ff';
 

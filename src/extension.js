@@ -2,12 +2,12 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {initI18n, destroyI18n} from './i18n.js';
 import {Island} from './island.js';
-import {BatterySource} from './sources/battery.js';
-import {BluetoothSource} from './sources/bluetooth.js';
-import {MediaSource} from './sources/media.js';
-import {OsdSource} from './sources/osd.js';
-import {ProgressSource} from './sources/progress.js';
-import {RecordingSource} from './sources/recording.js';
+import {BatterySource} from './battery.js';
+import {BluetoothSource} from './bluetooth.js';
+import {MediaSource} from './media.js';
+import {OsdSource} from './osd.js';
+import {ProgressSource} from './progress.js';
+import {RecordingSource} from './recording.js';
 
 const SOURCES = [MediaSource, OsdSource, BatterySource, RecordingSource, BluetoothSource, ProgressSource];
 
